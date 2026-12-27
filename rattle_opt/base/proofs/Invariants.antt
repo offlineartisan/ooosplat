@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.ooosplat_base.crate.given use
+    back_proj_guard_batch_base-given,
+    free_depth_err_batch_base-given,
+    free_source_world_batch_base-given
+from Rattle.ooosplat_base.specs use
+    back_proj_guard_spec, clane_f64, dot3_nofma64_spec, inv_scale_denom64, lane_f64,
+    norm3_nofma64_spec, obs_depth64, one64, ray_world_comp64, rel_depth_err64, src_depth64, world_comp64
+from RattleIeee.Arithmetic use div, sub
+from RattleIeee.Float use binary64
+from native.List use get_or, length
+from std.Path use ◌≡◌
+
+abbrev pub free_source_world_batch_base {𝓁} : free_source_world_batch_base-given {𝓁, _}
+free_source_world_batch_base = record {
+  sw_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.out_wx.old ≡ now.n)
+      × (length now.out_wy.old ≡ now.n)
+      × (length now.out_wz.old ≡ now.n)
+      × (length now.out_rwx.old ≡ now.n)
+      × (length now.out_rwy.old ≡ now.n)
+      × (length now.out_rwz.old ≡ now.n)
+      × (length now.out_rn.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          let rwx = ray_world_comp64 now.r00 now.r10 now.r20 (lane_f64 now.rx.now k) (lane_f64 now.ry.now k) one64 in
+          let rwy = ray_world_comp64 now.r01 now.r11 now.r21 (lane_f64 now.rx.now k) (lane_f64 now.ry.now k) one64 in
+          let rwz = ray_world_comp64 now.r02 now.r12 now.r22 (lane_f64 now.rx.now k) (lane_f64 now.ry.now k) one64 in
+          let z = src_depth64 (lane_f64 now.raw_z.now k) now.src_scale in
+          (clane_f64 now.out_wx.old k ≡ world_comp64 now.c0 rwx z)
+          × (clane_f64 now.out_wy.old k ≡ world_comp64 now.c1 rwy z)
+          × (clane_f64 now.out_wz.old k ≡ world_comp64 now.c2 rwz z)
+          × (clane_f64 now.out_rwx.old k ≡ rwx)
+          × (clane_f64 now.out_rwy.old k ≡ rwy)
+          × (clane_f64 now.out_rwz.old k ≡ rwz)
+          × (clane_f64 now.out_rn.old k ≡ norm3_nofma64_spec rwx rwy rwz));
+  sw_base-measure = λ now. now.n - now.i;
+}
+
+abbrev pub free_depth_err_batch_base {𝓁} : free_depth_err_batch_base-given {𝓁, _}
+free_depth_err_batch_base = record {
+  de_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.out_cz.old ≡ now.n)
+      × (length now.out_err.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          let cz = dot3_nofma64_spec now.o20 now.o21 now.o22
+              (sub binary64 (lane_f64 now.wx.now k) now.oc0)
+              (sub binary64 (lane_f64 now.wy.now k) now.oc1)
+              (sub binary64 (lane_f64 now.wz.now k) now.oc2) in
+          let step = div binary64 now.other_scale inv_scale_denom64 in
+          (clane_f64 now.out_cz.old k ≡ cz)
+          × (clane_f64 now.out_err.old k ≡ rel_depth_err64 (obs_depth64 (lane_f64 now.obs_raw.now k) step) cz));
+  de_base-measure = λ now. now.n - now.i;
+}
+
+abbrev pub back_proj_guard_batch_base {𝓁} : back_proj_guard_batch_base-given {𝓁, _}
+back_proj_guard_batch_base = record {
+  bp_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.out.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          get_or now.out.old k 0 ≡ back_proj_guard_spec (lane_f64 now.dx.now k) (lane_f64 now.dy.now k));
+  bp_base-measure = λ now. now.n - now.i;
+}

@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: Apache-2.0
+#![targets("x86_64-linux")]
+#![total]
+
+//! Safe, zero-axiom C ABI bridge exporting proved `ooosplat_base` and `ooosplat_opt` kernels.
+//! Each exported function returns 0 on valid matching slice lengths and -1 on length mismatch.
+
+use ooosplat_base::{
+    back_proj_guard_batch_base, free_depth_err_batch_base, free_source_world_batch_base,
+};
+use ooosplat_opt::{
+    back_proj_guard_batch_opt, free_depth_err_batch_opt, free_source_world_batch_opt,
+};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ooosplat_rattle_source_world_base(
+    r00: f64, r01: f64, r02: f64,
+    r10: f64, r11: f64, r12: f64,
+    r20: f64, r21: f64, r22: f64,
+    c0: f64, c1: f64, c2: f64,
+    src_scale: f64,
+    raw_z: &[f64], rx: &[f64], ry: &[f64],
+    out_wx: &mut [f64], out_wy: &mut [f64], out_wz: &mut [f64],
+    out_rwx: &mut [f64], out_rwy: &mut [f64], out_rwz: &mut [f64],
+    out_rn: &mut [f64],
+) -> i32 {
+    let n = raw_z.len();
+    if rx.len() != n || ry.len() != n
+        || out_wx.len() != n || out_wy.len() != n || out_wz.len() != n
+        || out_rwx.len() != n || out_rwy.len() != n || out_rwz.len() != n
+        || out_rn.len() != n
+    {
+        return -1;
+    }
+    free_source_world_batch_base(
+        r00, r01, r02, r10, r11, r12, r20, r21, r22,
+        c0, c1, c2, src_scale, raw_z, rx, ry,
+        out_wx, out_wy, out_wz, out_rwx, out_rwy, out_rwz, out_rn,
+    );
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ooosplat_rattle_source_world_opt(
+    r00: f64, r01: f64, r02: f64,
+    r10: f64, r11: f64, r12: f64,
+    r20: f64, r21: f64, r22: f64,
+    c0: f64, c1: f64, c2: f64,
+    src_scale: f64,
+    raw_z: &[f64], rx: &[f64], ry: &[f64],
+    out_wx: &mut [f64], out_wy: &mut [f64], out_wz: &mut [f64],
+    out_rwx: &mut [f64], out_rwy: &mut [f64], out_rwz: &mut [f64],
+    out_rn: &mut [f64],
+) -> i32 {
+    let n = raw_z.len();
+    if rx.len() != n || ry.len() != n
+        || out_wx.len() != n || out_wy.len() != n || out_wz.len() != n
+        || out_rwx.len() != n || out_rwy.len() != n || out_rwz.len() != n
+        || out_rn.len() != n
+    {
+        return -1;
+    }
+    free_source_world_batch_opt(
+        r00, r01, r02, r10, r11, r12, r20, r21, r22,
+        c0, c1, c2, src_scale, raw_z, rx, ry,
+        out_wx, out_wy, out_wz, out_rwx, out_rwy, out_rwz, out_rn,
+    );
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ooosplat_rattle_depth_err_base(
+    o20: f64, o21: f64, o22: f64,
+    oc0: f64, oc1: f64, oc2: f64,
+    other_scale: f64,
+    wx: &[f64], wy: &[f64], wz: &[f64], obs_raw: &[f64],
+    out_cz: &mut [f64], out_err: &mut [f64],
+) -> i32 {
+    let n = wx.len();
+    if wy.len() != n || wz.len() != n || obs_raw.len() != n
+        || out_cz.len() != n || out_err.len() != n
+    {
+        return -1;
+    }
+    free_depth_err_batch_base(
+        o20, o21, o22, oc0, oc1, oc2, other_scale,
+        wx, wy, wz, obs_raw, out_cz, out_err,
+    );
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ooosplat_rattle_depth_err_opt(
+    o20: f64, o21: f64, o22: f64,
+    oc0: f64, oc1: f64, oc2: f64,
+    other_scale: f64,
+    wx: &[f64], wy: &[f64], wz: &[f64], obs_raw: &[f64],
+    out_cz: &mut [f64], out_err: &mut [f64],
+) -> i32 {
+    let n = wx.len();
+    if wy.len() != n || wz.len() != n || obs_raw.len() != n
+        || out_cz.len() != n || out_err.len() != n
+    {
+        return -1;
+    }
+    free_depth_err_batch_opt(
+        o20, o21, o22, oc0, oc1, oc2, other_scale,
+        wx, wy, wz, obs_raw, out_cz, out_err,
+    );
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ooosplat_rattle_back_proj_guard_base(
+    dx: &[f64], dy: &[f64], out: &mut [u32],
+) -> i32 {
+    let n = dx.len();
+    if dy.len() != n || out.len() != n {
+        return -1;
+    }
+    back_proj_guard_batch_base(dx, dy, out);
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ooosplat_rattle_back_proj_guard_opt(
+    dx: &[f64], dy: &[f64], out: &mut [u32],
+) -> i32 {
+    let n = dx.len();
+    if dy.len() != n || out.len() != n {
+        return -1;
+    }
+    back_proj_guard_batch_opt(dx, dy, out);
+    0
+}

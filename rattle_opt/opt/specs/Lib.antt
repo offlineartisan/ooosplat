@@ -1,0 +1,6 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Re-exports ooosplat_base specs with zero duplicates.
+pub from Rattle.ooosplat_base.specs use
+    back_proj_guard_spec, bp_hi64, bp_lo64, clane_f64, dot3_nofma64_spec,
+    inv_scale_denom64, lane_f64, min_denom64, norm3_nofma64_spec, obs_depth64,
+    one64, ray_world_comp64, rel_depth_err64, src_depth64, world_comp64, zero64

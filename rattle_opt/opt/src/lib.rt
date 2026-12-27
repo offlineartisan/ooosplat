@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: Apache-2.0
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved AVX2 `f64x4` SIMD kernels (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`)
+//! matching `ooosplat_base` bit-for-bit (0 ULP, Regime B):
+//! - `free_source_world_batch_opt`: hoists `transpose(R)`, computes `ray_world` once (reused for
+//!   both `world` and `ray_norm`), 4-wide `f64x4` SIMD
+//! - `free_depth_err_batch_opt`: hoists `other_scale / 65535.0`, 4-wide `f64x4` SIMD
+//! - `back_proj_guard_batch_opt`: 8-wide (`2 x f64x4` -> `u32x8`) squared-distance fast-path guard
+
+use core::simd::StdFloat;
+use core::simd::prelude::*;
+use dsp_core::{div64, load_f64x4, store_f64x4, store_u32x8};
+use ooosplat_base::{
+    back_proj_guard_scalar, dot3_nofma64, free_depth_err_scalar, free_source_world_scalar_base,
+};
+
+ghost { from RattleIeee.Arithmetic use div, sub };
+ghost { from RattleIeee.Float use binary64 };
+ghost { from native.List use get_or };
+
+// ============================================================================
+// 1. 4-wide AVX2 non-FMA dot product & source ray-to-world (hoisted ray_world)
+// ============================================================================
+
+#[inline(always)]
+fn dot3_nofma_f64x4(
+    a0: f64x4, a1: f64x4, a2: f64x4,
+    b0: f64x4, b1: f64x4, b2: f64x4,
+) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l ≡ specs.dot3_nofma64_spec
+                (specs.lane_f64 a0 l) (specs.lane_f64 a1 l) (specs.lane_f64 a2 l)
+                (specs.lane_f64 b0 l) (specs.lane_f64 b1 l) (specs.lane_f64 b2 l)
+    }
+{
+    let p0 = a0 * b0;
+    let p1 = a1 * b1;
+    let p2 = a2 * b2;
+    let s01 = p0 + p1;
+    s01 + p2
+}
+
+#[inline(always)]
+fn free_source_world_f64x4(
+    t00: f64x4, t01: f64x4, t02: f64x4,
+    t10: f64x4, t11: f64x4, t12: f64x4,
+    t20: f64x4, t21: f64x4, t22: f64x4,
+    vc0: f64x4, vc1: f64x4, vc2: f64x4,
+    v_scale: f64x4, v_denom: f64x4, v_one: f64x4,
+    r00: f64, r01: f64, r02: f64,
+    r10: f64, r11: f64, r12: f64,
+    r20: f64, r21: f64, r22: f64,
+    c0: f64, c1: f64, c2: f64,
+    src_scale: f64,
+    v_raw_z: f64x4, v_rx: f64x4, v_ry: f64x4,
+) -> (f64x4, f64x4, f64x4, f64x4, f64x4, f64x4, f64x4)
+    requires {
+        ((l : ℕ) → l < 4 → specs.lane_f64 t00 l ≡ r00)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 t01 l ≡ r10)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 t02 l ≡ r20)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 t10 l ≡ r01)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 t11 l ≡ r11)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 t12 l ≡ r21)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 t20 l ≡ r02)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 t21 l ≡ r12)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 t22 l ≡ r22)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 vc0 l ≡ c0)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 vc1 l ≡ c1)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 vc2 l ≡ c2)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_scale l ≡ src_scale)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_denom l ≡ specs.inv_scale_denom64)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_one l ≡ specs.one64)
+    }
+    ensures {
+        (l : ℕ) → l < 4 →
+            let rwx = specs.ray_world_comp64 r00 r10 r20 (specs.lane_f64 v_rx l) (specs.lane_f64 v_ry l) specs.one64 in
+            let rwy = specs.ray_world_comp64 r01 r11 r21 (specs.lane_f64 v_rx l) (specs.lane_f64 v_ry l) specs.one64 in
+            let rwz = specs.ray_world_comp64 r02 r12 r22 (specs.lane_f64 v_rx l) (specs.lane_f64 v_ry l) specs.one64 in
+            let z = specs.src_depth64 (specs.lane_f64 v_raw_z l) src_scale in
+            (specs.clane_f64 result.0 l ≡ specs.world_comp64 c0 rwx z)
+            × (specs.clane_f64 result.1 l ≡ specs.world_comp64 c1 rwy z)
+            × (specs.clane_f64 result.2 l ≡ specs.world_comp64 c2 rwz z)
+            × (specs.clane_f64 result.3 l ≡ rwx)
+            × (specs.clane_f64 result.4 l ≡ rwy)
+            × (specs.clane_f64 result.5 l ≡ rwz)
+            × (specs.clane_f64 result.6 l ≡ specs.norm3_nofma64_spec rwx rwy rwz)
+    }
+{
+    let z = (v_raw_z * v_scale) / v_denom;
+    // Compute ray_world ONCE and reuse for both world and ray_norm
+    let rwx = dot3_nofma_f64x4(t00, t01, t02, v_rx, v_ry, v_one);
+    let rwy = dot3_nofma_f64x4(t10, t11, t12, v_rx, v_ry, v_one);
+    let rwz = dot3_nofma_f64x4(t20, t21, t22, v_rx, v_ry, v_one);
+    let wx = vc0 + rwx * z;
+    let wy = vc1 + rwy * z;
+    let wz = vc2 + rwz * z;
+    let rn = dot3_nofma_f64x4(rwx, rwy, rwz, rwx, rwy, rwz).sqrt();
+    (wx, wy, wz, rwx, rwy, rwz, rn)
+}
+
+#[inline(never)]
+pub fn free_source_world_batch_opt(
+    r00: f64, r01: f64, r02: f64,
+    r10: f64, r11: f64, r12: f64,
+    r20: f64, r21: f64, r22: f64,
+    c0: f64, c1: f64, c2: f64,
+    src_scale: f64,
+    raw_z: &[f64], rx: &[f64], ry: &[f64],
+    out_wx: &mut [f64], out_wy: &mut [f64], out_wz: &mut [f64],
+    out_rwx: &mut [f64], out_rwy: &mut [f64], out_rwz: &mut [f64],
+    out_rn: &mut [f64],
+)
+    requires {
+        (length rx.now ≡ length raw_z.now)
+        × (length ry.now ≡ length raw_z.now)
+        × (length out_wx.old ≡ length raw_z.now)
+        × (length out_wy.old ≡ length raw_z.now)
+        × (length out_wz.old ≡ length raw_z.now)
+        × (length out_rwx.old ≡ length raw_z.now)
+        × (length out_rwy.old ≡ length raw_z.now)
+        × (length out_rwz.old ≡ length raw_z.now)
+        × (length out_rn.old ≡ length raw_z.now)
+    }
+    ensures len_wx { length out_wx.new ≡ length raw_z.now }
+    ensures len_wy { length out_wy.new ≡ length raw_z.now }
+    ensures len_wz { length out_wz.new ≡ length raw_z.now }
+    ensures len_rwx { length out_rwx.new ≡ length raw_z.now }
+    ensures len_rwy { length out_rwy.new ≡ length raw_z.now }
+    ensures len_rwz { length out_rwz.new ≡ length raw_z.now }
+    ensures len_rn { length out_rn.new ≡ length raw_z.now }
+    ensures elems {
+        (k : ℕ) → k < length raw_z.now →
+            let rwx = specs.ray_world_comp64 r00 r10 r20 (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) specs.one64 in
+            let rwy = specs.ray_world_comp64 r01 r11 r21 (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) specs.one64 in
+            let rwz = specs.ray_world_comp64 r02 r12 r22 (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) specs.one64 in
+            let z = specs.src_depth64 (specs.lane_f64 raw_z.now k) src_scale in
+            (specs.clane_f64 out_wx.new k ≡ specs.world_comp64 c0 rwx z)
+            × (specs.clane_f64 out_wy.new k ≡ specs.world_comp64 c1 rwy z)
+            × (specs.clane_f64 out_wz.new k ≡ specs.world_comp64 c2 rwz z)
+            × (specs.clane_f64 out_rwx.new k ≡ rwx)
+            × (specs.clane_f64 out_rwy.new k ≡ rwy)
+            × (specs.clane_f64 out_rwz.new k ≡ rwz)
+            × (specs.clane_f64 out_rn.new k ≡ specs.norm3_nofma64_spec rwx rwy rwz)
+    }
+{
+    let n = raw_z.len();
+    let t00 = f64x4::splat(r00); let t01 = f64x4::splat(r10); let t02 = f64x4::splat(r20);
+    let t10 = f64x4::splat(r01); let t11 = f64x4::splat(r11); let t12 = f64x4::splat(r21);
+    let t20 = f64x4::splat(r02); let t21 = f64x4::splat(r12); let t22 = f64x4::splat(r22);
+    let vc0 = f64x4::splat(c0); let vc1 = f64x4::splat(c1); let vc2 = f64x4::splat(c2);
+    let v_scale = f64x4::splat(src_scale);
+    let v_denom = f64x4::splat(65535.0_f64);
+    let v_one = f64x4::splat(1.0_f64);
+    let mut i: usize = 0;
+    'sw_opt_main: while i + 4 <= n {
+        let (wx, wy, wz, rwx, rwy, rwz, rn) = free_source_world_f64x4(
+            t00, t01, t02, t10, t11, t12, t20, t21, t22,
+            vc0, vc1, vc2, v_scale, v_denom, v_one,
+            r00, r01, r02, r10, r11, r12, r20, r21, r22,
+            c0, c1, c2, src_scale,
+            load_f64x4(raw_z, i), load_f64x4(rx, i), load_f64x4(ry, i),
+        );
+        store_f64x4(out_wx, i, wx);
+        store_f64x4(out_wy, i, wy);
+        store_f64x4(out_wz, i, wz);
+        store_f64x4(out_rwx, i, rwx);
+        store_f64x4(out_rwy, i, rwy);
+        store_f64x4(out_rwz, i, rwz);
+        store_f64x4(out_rn, i, rn);
+        i += 4;
+    }
+    'sw_opt_tail: while i < n {
+        let (wx, wy, wz, rwx, rwy, rwz, rn) = free_source_world_scalar_base(
+            r00, r01, r02, r10, r11, r12, r20, r21, r22,
+            c0, c1, c2, raw_z[i], src_scale, rx[i], ry[i],
+        );
+        out_wx[i] = wx;
+        out_wy[i] = wy;
+        out_wz[i] = wz;
+        out_rwx[i] = rwx;
+        out_rwy[i] = rwy;
+        out_rwz[i] = rwz;
+        out_rn[i] = rn;
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 2. 4-wide AVX2 neighbor cam_z + relative depth error (hoisted scale step)
+// ============================================================================
+
+#[inline(always)]
+fn free_depth_err_f64x4(
+    vo20: f64x4, vo21: f64x4, vo22: f64x4,
+    voc0: f64x4, voc1: f64x4, voc2: f64x4,
+    v_step: f64x4, v_min: f64x4,
+    o20: f64, o21: f64, o22: f64,
+    oc0: f64, oc1: f64, oc2: f64,
+    step: f64,
+    vwx: f64x4, vwy: f64x4, vwz: f64x4, vobs_raw: f64x4,
+) -> (f64x4, f64x4)
+    requires {
+        ((l : ℕ) → l < 4 → specs.lane_f64 vo20 l ≡ o20)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 vo21 l ≡ o21)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 vo22 l ≡ o22)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 voc0 l ≡ oc0)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 voc1 l ≡ oc1)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 voc2 l ≡ oc2)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_step l ≡ step)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_min l ≡ specs.min_denom64)
+    }
+    ensures {
+        (l : ℕ) → l < 4 →
+            let cz = specs.dot3_nofma64_spec
+                o20 o21 o22
+                (sub binary64 (specs.lane_f64 vwx l) oc0)
+                (sub binary64 (specs.lane_f64 vwy l) oc1)
+                (sub binary64 (specs.lane_f64 vwz l) oc2) in
+            (specs.clane_f64 result.0 l ≡ cz)
+            × (specs.clane_f64 result.1 l ≡ specs.rel_depth_err64 (specs.obs_depth64 (specs.lane_f64 vobs_raw l) step) cz)
+    }
+{
+    let vx = vwx - voc0;
+    let vy = vwy - voc1;
+    let vz = vwz - voc2;
+    let cz = dot3_nofma_f64x4(vo20, vo21, vo22, vx, vy, vz);
+    let obs = vobs_raw * v_step;
+    let diff = (obs - cz).abs();
+    let denom = v_min.simd_le(cz).select(cz, v_min);
+    let err = diff / denom;
+    (cz, err)
+}
+
+#[inline(never)]
+pub fn free_depth_err_batch_opt(
+    o20: f64, o21: f64, o22: f64,
+    oc0: f64, oc1: f64, oc2: f64,
+    other_scale: f64,
+    wx: &[f64], wy: &[f64], wz: &[f64], obs_raw: &[f64],
+    out_cz: &mut [f64], out_err: &mut [f64],
+)
+    requires {
+        (length wy.now ≡ length wx.now)
+        × (length wz.now ≡ length wx.now)
+        × (length obs_raw.now ≡ length wx.now)
+        × (length out_cz.old ≡ length wx.now)
+        × (length out_err.old ≡ length wx.now)
+    }
+    ensures len_cz { length out_cz.new ≡ length wx.now }
+    ensures len_err { length out_err.new ≡ length wx.now }
+    ensures elems {
+        (k : ℕ) → k < length wx.now →
+            let cz = specs.dot3_nofma64_spec
+                o20 o21 o22
+                (sub binary64 (specs.lane_f64 wx.now k) oc0)
+                (sub binary64 (specs.lane_f64 wy.now k) oc1)
+                (sub binary64 (specs.lane_f64 wz.now k) oc2) in
+            let step = div binary64 other_scale specs.inv_scale_denom64 in
+            (specs.clane_f64 out_cz.new k ≡ cz)
+            × (specs.clane_f64 out_err.new k ≡ specs.rel_depth_err64 (specs.obs_depth64 (specs.lane_f64 obs_raw.now k) step) cz)
+    }
+{
+    let n = wx.len();
+    let step = div64(other_scale, 65535.0_f64);
+    let vo20 = f64x4::splat(o20); let vo21 = f64x4::splat(o21); let vo22 = f64x4::splat(o22);
+    let voc0 = f64x4::splat(oc0); let voc1 = f64x4::splat(oc1); let voc2 = f64x4::splat(oc2);
+    let v_step = f64x4::splat(step);
+    let v_min = f64x4::splat(1e-9_f64);
+    let mut i: usize = 0;
+    'de_opt_main: while i + 4 <= n {
+        let (cz, err) = free_depth_err_f64x4(
+            vo20, vo21, vo22, voc0, voc1, voc2, v_step, v_min,
+            o20, o21, o22, oc0, oc1, oc2, step,
+            load_f64x4(wx, i), load_f64x4(wy, i), load_f64x4(wz, i), load_f64x4(obs_raw, i),
+        );
+        store_f64x4(out_cz, i, cz);
+        store_f64x4(out_err, i, err);
+        i += 4;
+    }
+    'de_opt_tail: while i < n {
+        let (cz, err) = free_depth_err_scalar(
+            o20, o21, o22, oc0, oc1, oc2, step,
+            wx[i], wy[i], wz[i], obs_raw[i],
+        );
+        out_cz[i] = cz;
+        out_err[i] = err;
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 3. 8-wide (`2 x f64x4` -> `u32x8`) squared-distance back-projection guard
+// ============================================================================
+
+#[inline(always)]
+fn back_proj_guard_f64x4(
+    vdx: f64x4, vdy: f64x4,
+    v_lo: f64x4, v_hi: f64x4,
+    u_zero: u64x4, u_one: u64x4, u_two: u64x4,
+) -> [u32; 4]
+    requires {
+        ((l : ℕ) → l < 4 → specs.lane_f64 v_lo l ≡ specs.bp_lo64)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_hi l ≡ specs.bp_hi64)
+        × ((l : ℕ) → l < 4 → get_or u_zero l 0 ≡ 0)
+        × ((l : ℕ) → l < 4 → get_or u_one l 0 ≡ 1)
+        × ((l : ℕ) → l < 4 → get_or u_two l 0 ≡ 2)
+    }
+    ensures {
+        (l : ℕ) → l < 4 →
+            get_or result l 0 ≡ specs.back_proj_guard_spec (specs.lane_f64 vdx l) (specs.lane_f64 vdy l)
+    }
+{
+    let d2 = vdx * vdx + vdy * vdy;
+    let m_in = d2.simd_lt(v_lo);
+    let m_out = v_hi.simd_lt(d2);
+    let mid = m_out.select(u_zero, u_two);
+    let res = m_in.select(u_one, mid);
+    let arr = res.to_array();
+    [arr[0] as u32, arr[1] as u32, arr[2] as u32, arr[3] as u32]
+}
+
+#[inline(never)]
+pub fn back_proj_guard_batch_opt(dx: &[f64], dy: &[f64], out: &mut [u32])
+    requires { (length dy.now ≡ length dx.now) × (length out.old ≡ length dx.now) }
+    ensures len { length out.new ≡ length dx.now }
+    ensures elems {
+        (k : ℕ) → k < length dx.now →
+            get_or out.new k 0 ≡ specs.back_proj_guard_spec (specs.lane_f64 dx.now k) (specs.lane_f64 dy.now k)
+    }
+{
+    let n = dx.len();
+    let v_lo = f64x4::splat(6.24_f64);
+    let v_hi = f64x4::splat(6.26_f64);
+    let u_zero = u64x4::splat(0u64);
+    let u_one = u64x4::splat(1u64);
+    let u_two = u64x4::splat(2u64);
+    let mut i: usize = 0;
+    'bp_opt_main: while i + 8 <= n {
+        let a = back_proj_guard_f64x4(
+            load_f64x4(dx, i), load_f64x4(dy, i), v_lo, v_hi, u_zero, u_one, u_two,
+        );
+        let b = back_proj_guard_f64x4(
+            load_f64x4(dx, i + 4), load_f64x4(dy, i + 4), v_lo, v_hi, u_zero, u_one, u_two,
+        );
+        let v8 = u32x8::from_array([a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]]);
+        store_u32x8(out, i, v8);
+        i += 8;
+    }
+    'bp_opt_tail: while i < n {
+        out[i] = back_proj_guard_scalar(dx[i], dy[i]);
+        i += 1;
+    }
+}
+
+#[test]
+fn test_ooosplat_opt_matches_base()
+    panics_only_if { ⊤ }
+{
+    let raw_z = [32767.5_f64, 65535.0, 16384.0, 49152.0, 20000.0];
+    let rx = [0.0_f64, 0.5, -0.25, 0.125, -0.5];
+    let ry = [0.0_f64, 0.25, -0.5, 0.0, 0.75];
+    let (mut wx_b, mut wy_b, mut wz_b) = ([0.0_f64; 5], [0.0_f64; 5], [0.0_f64; 5]);
+    let (mut rwx_b, mut rwy_b, mut rwz_b, mut rn_b) = ([0.0_f64; 5], [0.0_f64; 5], [0.0_f64; 5], [0.0_f64; 5]);
+    let (mut wx_o, mut wy_o, mut wz_o) = ([0.0_f64; 5], [0.0_f64; 5], [0.0_f64; 5]);
+    let (mut rwx_o, mut rwy_o, mut rwz_o, mut rn_o) = ([0.0_f64; 5], [0.0_f64; 5], [0.0_f64; 5], [0.0_f64; 5]);
+
+    ooosplat_base::free_source_world_batch_base(
+        1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+        0.1, -0.2, 0.3, 4.0,
+        &raw_z, &rx, &ry,
+        &mut wx_b, &mut wy_b, &mut wz_b,
+        &mut rwx_b, &mut rwy_b, &mut rwz_b, &mut rn_b,
+    );
+    free_source_world_batch_opt(
+        1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+        0.1, -0.2, 0.3, 4.0,
+        &raw_z, &rx, &ry,
+        &mut wx_o, &mut wy_o, &mut wz_o,
+        &mut rwx_o, &mut rwy_o, &mut rwz_o, &mut rn_o,
+    );
+    assert_eq!(wx_b[0].to_bits(), wx_o[0].to_bits());
+    assert_eq!(wz_b[4].to_bits(), wz_o[4].to_bits());
+    assert_eq!(rn_b[3].to_bits(), rn_o[3].to_bits());
+
+    let (mut cz_b, mut err_b) = ([0.0_f64; 5], [0.0_f64; 5]);
+    let (mut cz_o, mut err_o) = ([0.0_f64; 5], [0.0_f64; 5]);
+    ooosplat_base::free_depth_err_batch_base(
+        0.0, 0.0, 1.0, 0.05, 0.0, 0.0, 4.0,
+        &wx_b, &wy_b, &wz_b, &raw_z, &mut cz_b, &mut err_b,
+    );
+    free_depth_err_batch_opt(
+        0.0, 0.0, 1.0, 0.05, 0.0, 0.0, 4.0,
+        &wx_o, &wy_o, &wz_o, &raw_z, &mut cz_o, &mut err_o,
+    );
+    assert_eq!(cz_b[0].to_bits(), cz_o[0].to_bits());
+    assert_eq!(err_b[4].to_bits(), err_o[4].to_bits());
+
+    let dx = [0.0_f64, 3.0, 2.5, 1.0, 2.499, 2.501, 2.497, 2.503, 0.5];
+    let dy = [0.0_f64; 9];
+    let mut g_b = [0u32; 9];
+    let mut g_o = [0u32; 9];
+    ooosplat_base::back_proj_guard_batch_base(&dx, &dy, &mut g_b);
+    back_proj_guard_batch_opt(&dx, &dy, &mut g_o);
+    assert_eq!(g_b[0], 1u32);
+    assert_eq!(g_b[1], 0u32);
+    assert_eq!(g_b[2], 2u32);
+    assert_eq!(g_o[0], g_b[0]);
+    assert_eq!(g_o[1], g_b[1]);
+    assert_eq!(g_o[2], g_b[2]);
+    assert_eq!(g_o[8], g_b[8]);
+}

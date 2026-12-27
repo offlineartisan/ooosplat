@@ -1,0 +1,447 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Numbers.Simd use bools
+from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64
+from Rattle.dsp_core.specs.Lemmas.Canon use
+    add-canon-l, add-canon-r, canon, canon_cond, div-canon-l, div-canon-r,
+    le_canon_l, le_canon_r, lt_canon_l, lt_canon_r, mul-canon-l, mul-canon-r, sub-canon-l, sub-canon-r
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use get_elem_to_get_or, u_select_lane
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use
+    elem_lane_f64, simd_abs64, simd_add64_cc, simd_add64_cr, simd_add64_rc,
+    simd_div64_cc, simd_div64_cr, simd_le64, simd_lt64, simd_mul64, simd_mul64_cc, simd_mul64_cr,
+    simd_op64, simd_select64, simd_sqrt64, simd_sub64_cr
+use Rattle.ooosplat_opt.crate.needs
+from Rattle.ooosplat_opt.specs use
+    back_proj_guard_spec, bp_hi64, bp_lo64, dot3_nofma64_spec, inv_scale_denom64,
+    min_denom64, norm3_nofma64_spec, obs_depth64, one64, ray_world_comp64,
+    rel_depth_err64, src_depth64, world_comp64
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use le, lt as flt
+from RattleIeee.Float use Float, binary64, canonical_nan, canonicalize, with_sign
+from native.List use elements, get_elem?, get_or, length, length-set, length-zip_with, set
+from std.Bool use cond, false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, auto, canon, elements, canon_cond)
+
+set_clane_old : (xs : List Float) (i k : ℕ) (v : Float) (rhs : Float) → k < i → i < length xs → clane_f64 xs k ≡ rhs → clane_f64 (set xs i v) k ≡ rhs
+set_clane_old xs i k v rhs hk hi prev =
+    let hne : k ≢ i = omega in
+    ap canonicalize (grind only (elements, hne, hi)) ∙ prev
+
+set_clane_new : (xs : List Float) (i k : ℕ) (v : Float) (rhs : Float) → k ≡ i → i < length xs → canonicalize v ≡ rhs → clane_f64 (set xs i v) k ≡ rhs
+set_clane_new xs i k v rhs eq hi hv =
+    ap (λ idx. clane_f64 (set xs i v) idx) eq
+    ∙ ap canonicalize (grind only (elements, hi))
+    ∙ hv
+
+-- ============================================================================
+-- 1. `dot3_nofma_f64x4`
+-- ============================================================================
+
+pub dot3_nofma_f64x4-returns {𝓁} : needs.dot3_nofma_f64x4-returns-goal {𝓁}
+dot3_nofma_f64x4-returns known l lt =
+    let hp0 = simd_mul64 known.args.a0 known.args.b0 known.mul-p0.result l known.mul-p0.ensures.value omega omega in
+    let hp1 = simd_mul64 known.args.a1 known.args.b1 known.mul-p1.result l known.mul-p1.ensures.value omega omega in
+    let hp2 = simd_mul64 known.args.a2 known.args.b2 known.mul-p2.result l known.mul-p2.ensures.value omega omega in
+    let hs01 = simd_add64_cc known.mul-p0.result known.mul-p1.result known.add-s01.result l known.add-s01.ensures.value omega omega
+        ∙ ap (λ x. add binary64 x (clane_f64 known.mul-p1.result l)) hp0
+        ∙ ap (add binary64 (mul binary64 (lane_f64 known.args.a0 l) (lane_f64 known.args.b0 l))) hp1 in
+    simd_add64_cc known.add-s01.result known.mul-p2.result known.add.result l known.add.ensures.value omega omega
+    ∙ ap (λ x. add binary64 x (clane_f64 known.mul-p2.result l)) hs01
+    ∙ ap (add binary64 (add binary64 (mul binary64 (lane_f64 known.args.a0 l) (lane_f64 known.args.b0 l)) (mul binary64 (lane_f64 known.args.a1 l) (lane_f64 known.args.b1 l)))) hp2
+
+-- ============================================================================
+-- 2. `free_source_world_f64x4` and `free_source_world_batch_opt`
+-- ============================================================================
+
+pub free_source_world_f64x4-returns {𝓁} : needs.free_source_world_f64x4-returns-goal {𝓁}
+free_source_world_f64x4-returns known l lt =
+    let hr = known.requires in
+    let ht00 = hr.0 l lt in let ht01 = hr.1 l lt in let ht02 = hr.2 l lt in
+    let ht10 = hr.3 l lt in let ht11 = hr.4 l lt in let ht12 = hr.5 l lt in
+    let ht20 = hr.6 l lt in let ht21 = hr.7 l lt in let ht22 = hr.8 l lt in
+    let hc0 = hr.9 l lt in let hc1 = hr.10 l lt in let hc2 = hr.11 l lt in
+    let hsc = hr.12 l lt in let hdn = hr.13 l lt in let hone = hr.14 l lt in
+    let hnum = simd_mul64 known.args.v_raw_z known.args.v_scale known.mul.result l known.mul.ensures.value omega omega
+        ∙ ap (mul binary64 (lane_f64 known.args.v_raw_z l)) hsc in
+    let hz : clane_f64 known.div-z.result l ≡ src_depth64 (lane_f64 known.args.v_raw_z l) known.args.src_scale =
+        simd_div64_cr known.mul.result known.args.v_denom known.div-z.result l known.div-z.ensures.value omega omega
+        ∙ ap (λ x. div binary64 x (lane_f64 known.args.v_denom l)) hnum
+        ∙ ap (div binary64 (mul binary64 (lane_f64 known.args.v_raw_z l) known.args.src_scale)) hdn in
+    let hrwx = known.dot3_nofma_f64x4-rwx.ensures.value l lt
+        ∙ grind_qf only (ht00, ht01, ht02, hone) in
+    let hrwy = known.dot3_nofma_f64x4-rwy.ensures.value l lt
+        ∙ grind_qf only (ht10, ht11, ht12, hone) in
+    let hrwz = known.dot3_nofma_f64x4-rwz.ensures.value l lt
+        ∙ grind_qf only (ht20, ht21, ht22, hone) in
+    let rwx_s = ray_world_comp64 known.args.r00 known.args.r10 known.args.r20 (lane_f64 known.args.v_rx l) (lane_f64 known.args.v_ry l) one64 in
+    let rwy_s = ray_world_comp64 known.args.r01 known.args.r11 known.args.r21 (lane_f64 known.args.v_rx l) (lane_f64 known.args.v_ry l) one64 in
+    let rwz_s = ray_world_comp64 known.args.r02 known.args.r12 known.args.r22 (lane_f64 known.args.v_rx l) (lane_f64 known.args.v_ry l) one64 in
+    let z_s = src_depth64 (lane_f64 known.args.v_raw_z l) known.args.src_scale in
+    let hpx = simd_mul64_cc known.dot3_nofma_f64x4-rwx.result known.div-z.result known.mul-2.result l known.mul-2.ensures.value omega omega
+        ∙ ap (λ x. mul binary64 x (clane_f64 known.div-z.result l)) hrwx
+        ∙ ap (mul binary64 rwx_s) hz in
+    let hpy = simd_mul64_cc known.dot3_nofma_f64x4-rwy.result known.div-z.result known.mul-3.result l known.mul-3.ensures.value omega omega
+        ∙ ap (λ x. mul binary64 x (clane_f64 known.div-z.result l)) hrwy
+        ∙ ap (mul binary64 rwy_s) hz in
+    let hpz = simd_mul64_cc known.dot3_nofma_f64x4-rwz.result known.div-z.result known.mul-4.result l known.mul-4.ensures.value omega omega
+        ∙ ap (λ x. mul binary64 x (clane_f64 known.div-z.result l)) hrwz
+        ∙ ap (mul binary64 rwz_s) hz in
+    let hwx = simd_add64_rc known.args.vc0 known.mul-2.result known.add-wx.result l known.add-wx.ensures.value omega omega
+        ∙ ap (λ c. add binary64 c (clane_f64 known.mul-2.result l)) hc0
+        ∙ ap (add binary64 known.args.c0) hpx in
+    let hwy = simd_add64_rc known.args.vc1 known.mul-3.result known.add-wy.result l known.add-wy.ensures.value omega omega
+        ∙ ap (λ c. add binary64 c (clane_f64 known.mul-3.result l)) hc1
+        ∙ ap (add binary64 known.args.c1) hpy in
+    let hwz = simd_add64_rc known.args.vc2 known.mul-4.result known.add-wz.result l known.add-wz.ensures.value omega omega
+        ∙ ap (λ c. add binary64 c (clane_f64 known.mul-4.result l)) hc2
+        ∙ ap (add binary64 known.args.c2) hpz in
+    let hd_self : clane_f64 known.dot3_nofma_f64x4.result l ≡ dot3_nofma64_spec rwx_s rwy_s rwz_s rwx_s rwy_s rwz_s =
+        known.dot3_nofma_f64x4.ensures.value l lt
+        ∙ grind only (hrwx, hrwy, hrwz, canon) in
+    let hrn = simd_sqrt64 known.dot3_nofma_f64x4.result known.sqrt-rn.result l known.sqrt-rn.ensures.value omega
+        ∙ sym (Rattle.dsp_core.specs.Lemmas.Canon.sqrt-canon binary64 (lane_f64 known.dot3_nofma_f64x4.result l))
+        ∙ ap (sqrt binary64) hd_self in
+    (hwx, hwy, hwz, hrwx, hrwy, hrwz, hrn)
+
+pub free_source_world_batch_opt-sw_opt_main-preserved {𝓁} : needs.free_source_world_batch_opt-sw_opt_main-preserved-goal {𝓁}
+free_source_world_batch_opt-sw_opt_main-preserved known =
+    let i = known.sw_opt_main.i in
+    let prev = known.sw_opt_main.invariant in
+    (omega, omega, omega, omega, omega, omega, omega, omega, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦
+              let p = prev.8 k lt_i in
+              (ap canonicalize (known.store_f64x4.ensures.before k lt_i) ∙ p.0,
+               ap canonicalize (known.store_f64x4-2.ensures.before k lt_i) ∙ p.1,
+               ap canonicalize (known.store_f64x4-3.ensures.before k lt_i) ∙ p.2,
+               ap canonicalize (known.store_f64x4-4.ensures.before k lt_i) ∙ p.3,
+               ap canonicalize (known.store_f64x4-5.ensures.before k lt_i) ∙ p.4,
+               ap canonicalize (known.store_f64x4-6.ensures.before k lt_i) ∙ p.5,
+               ap canonicalize (known.store_f64x4-7.ensures.before k lt_i) ∙ p.6)
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 4 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hraw = known.load_f64x4.ensures.value l hl ∙ ap (lane_f64 known.args.raw_z.now) hk in
+              let hrx = known.load_f64x4-2.ensures.value l hl ∙ ap (lane_f64 known.args.rx.now) hk in
+              let hry = known.load_f64x4-3.ensures.value l hl ∙ ap (lane_f64 known.args.ry.now) hk in
+              let hv = known.free_source_world_f64x4-wx.ensures.value l hl in
+              (ap (λ idx. clane_f64 known.borrow-store_f64x4.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4.ensures.inside l hl) ∙ grind_qf only (hv.0, hraw, hrx, hry),
+               ap (λ idx. clane_f64 known.borrow-store_f64x4-2.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-2.ensures.inside l hl) ∙ grind_qf only (hv.1, hraw, hrx, hry),
+               ap (λ idx. clane_f64 known.borrow-store_f64x4-3.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-3.ensures.inside l hl) ∙ grind_qf only (hv.2, hraw, hrx, hry),
+               ap (λ idx. clane_f64 known.borrow-store_f64x4-4.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-4.ensures.inside l hl) ∙ grind_qf only (hv.3, hrx, hry),
+               ap (λ idx. clane_f64 known.borrow-store_f64x4-5.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-5.ensures.inside l hl) ∙ grind_qf only (hv.4, hrx, hry),
+               ap (λ idx. clane_f64 known.borrow-store_f64x4-6.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-6.ensures.inside l hl) ∙ grind_qf only (hv.5, hrx, hry),
+               ap (λ idx. clane_f64 known.borrow-store_f64x4-7.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-7.ensures.inside l hl) ∙ grind_qf only (hv.6, hrx, hry))
+        ])
+
+pub free_source_world_batch_opt-sw_opt_tail-preserved {𝓁} : needs.free_source_world_batch_opt-sw_opt_tail-preserved-goal {𝓁}
+free_source_world_batch_opt-sw_opt_tail-preserved known =
+    let i = known.sw_opt_tail.i in
+    let hinv = known.sw_opt_tail.invariant in
+    let hlt : i < known.len-n.result = grind in
+    let hl0 : i < length known.sw_opt_tail.out_wx = omega (hinv.1, hlt) in
+    let hl1 : i < length known.sw_opt_tail.out_wy = omega (hinv.2, hlt) in
+    let hl2 : i < length known.sw_opt_tail.out_wz = omega (hinv.3, hlt) in
+    let hl3 : i < length known.sw_opt_tail.out_rwx = omega (hinv.4, hlt) in
+    let hl4 : i < length known.sw_opt_tail.out_rwy = omega (hinv.5, hlt) in
+    let hl5 : i < length known.sw_opt_tail.out_rwz = omega (hinv.6, hlt) in
+    let hl6 : i < length known.sw_opt_tail.out_rn = omega (hinv.7, hlt) in
+    let hr = known.free_source_world_scalar_base-wx.ensures in
+    (omega,
+     length-set _ _ _ ∙ hinv.1,
+     length-set _ _ _ ∙ hinv.2,
+     length-set _ _ _ ∙ hinv.3,
+     length-set _ _ _ ∙ hinv.4,
+     length-set _ _ _ ∙ hinv.5,
+     length-set _ _ _ ∙ hinv.6,
+     length-set _ _ _ ∙ hinv.7,
+     λ k hk.
+       let cases : (k < i) ⊎ (k ≡ i) = omega in
+       elim cases [
+         | inl lt ↦
+             let prev = hinv.8 k lt in
+             (set_clane_old _ i k _ _ lt hl0 prev.0,
+              set_clane_old _ i k _ _ lt hl1 prev.1,
+              set_clane_old _ i k _ _ lt hl2 prev.2,
+              set_clane_old _ i k _ _ lt hl3 prev.3,
+              set_clane_old _ i k _ _ lt hl4 prev.4,
+              set_clane_old _ i k _ _ lt hl5 prev.5,
+              set_clane_old _ i k _ _ lt hl6 prev.6)
+         | inr eq ↦
+             let hrawk = elem_lane_f64 known.args.raw_z.now i k known.element-raw_z.value eq known.element-raw_z.is in
+             let hrxk = elem_lane_f64 known.args.rx.now i k known.element-rx.value eq known.element-rx.is in
+             let hryk = elem_lane_f64 known.args.ry.now i k known.element-ry.value eq known.element-ry.is in
+             (set_clane_new _ i k _ _ eq hl0 (rw (← hrawk, ← hrxk, ← hryk) hr.wx),
+              set_clane_new _ i k _ _ eq hl1 (rw (← hrawk, ← hrxk, ← hryk) hr.wy),
+              set_clane_new _ i k _ _ eq hl2 (rw (← hrawk, ← hrxk, ← hryk) hr.wz),
+              set_clane_new _ i k _ _ eq hl3 (rw (← hrxk, ← hryk) hr.rwx),
+              set_clane_new _ i k _ _ eq hl4 (rw (← hrxk, ← hryk) hr.rwy),
+              set_clane_new _ i k _ _ eq hl5 (rw (← hrxk, ← hryk) hr.rwz),
+              set_clane_new _ i k _ _ eq hl6 (rw (← hrxk, ← hryk) hr.rn))
+       ])
+
+-- ============================================================================
+-- 3. `free_depth_err_f64x4` and `free_depth_err_batch_opt`
+-- ============================================================================
+
+pub free_depth_err_f64x4-returns {𝓁} : needs.free_depth_err_f64x4-returns-goal {𝓁}
+free_depth_err_f64x4-returns known l lt =
+    let hr = known.requires in
+    let ho0 = hr.0 l lt in let ho1 = hr.1 l lt in let ho2 = hr.2 l lt in
+    let hc0 = hr.3 l lt in let hc1 = hr.4 l lt in let hc2 = hr.5 l lt in
+    let hst = hr.6 l lt in let hmin = hr.7 l lt in
+    let vx_s = sub binary64 (lane_f64 known.args.vwx l) known.args.oc0 in
+    let vy_s = sub binary64 (lane_f64 known.args.vwy l) known.args.oc1 in
+    let vz_s = sub binary64 (lane_f64 known.args.vwz l) known.args.oc2 in
+    let cz_s = dot3_nofma64_spec known.args.o20 known.args.o21 known.args.o22 vx_s vy_s vz_s in
+    let obs_s = obs_depth64 (lane_f64 known.args.vobs_raw l) known.args.step in
+    let hvx = simd_op64 (sub binary64) known.args.vwx known.args.voc0 known.sub-vx.result l known.sub-vx.ensures.value omega omega
+        ∙ ap (sub binary64 (lane_f64 known.args.vwx l)) hc0 in
+    let hvy = simd_op64 (sub binary64) known.args.vwy known.args.voc1 known.sub-vy.result l known.sub-vy.ensures.value omega omega
+        ∙ ap (sub binary64 (lane_f64 known.args.vwy l)) hc1 in
+    let hvz = simd_op64 (sub binary64) known.args.vwz known.args.voc2 known.sub-vz.result l known.sub-vz.ensures.value omega omega
+        ∙ ap (sub binary64 (lane_f64 known.args.vwz l)) hc2 in
+    let hcz : clane_f64 known.dot3_nofma_f64x4-cz.result l ≡ cz_s =
+        known.dot3_nofma_f64x4-cz.ensures.value l lt
+        ∙ grind only (ho0, ho1, ho2, hvx, hvy, hvz, canon) in
+    let hobs = simd_mul64 known.args.vobs_raw known.args.v_step known.mul-obs.result l known.mul-obs.ensures.value omega omega
+        ∙ ap (mul binary64 (lane_f64 known.args.vobs_raw l)) hst in
+    let hdiff_raw = simd_op64 (sub binary64) known.mul-obs.result known.dot3_nofma_f64x4-cz.result known.sub.result l known.sub.ensures.value omega omega
+        ∙ sym (sub-canon-l binary64 (lane_f64 known.mul-obs.result l) (lane_f64 known.dot3_nofma_f64x4-cz.result l))
+        ∙ sym (sub-canon-r binary64 (clane_f64 known.mul-obs.result l) (lane_f64 known.dot3_nofma_f64x4-cz.result l))
+        ∙ ap (λ a. sub binary64 a (clane_f64 known.dot3_nofma_f64x4-cz.result l)) hobs
+        ∙ ap (sub binary64 obs_s) hcz in
+    let habs = simd_abs64 known.sub.result known.abs-diff.result l known.abs-diff.ensures.value omega in
+    let hm = simd_le64 known.args.v_min known.dot3_nofma_f64x4-cz.result known.simd_le.result l known.simd_le.ensures.value omega omega
+        ∙ sym (le_canon_r (lane_f64 known.args.v_min l) (lane_f64 known.dot3_nofma_f64x4-cz.result l))
+        ∙ ap (λ m. le m (clane_f64 known.dot3_nofma_f64x4-cz.result l)) hmin
+        ∙ ap (le min_denom64) hcz in
+    let hl = ap length known.simd_le.ensures.value ∙ length-zip_with le known.args.v_min known.dot3_nofma_f64x4-cz.result in
+    let hden_c : clane_f64 known.select-denom.result l ≡ canonicalize (cond (le min_denom64 cz_s) cz_s min_denom64) =
+        ap canonicalize (simd_select64 known.simd_le.result known.dot3_nofma_f64x4-cz.result known.args.v_min known.select-denom.result l known.select-denom.ensures.value (omega hl) omega omega)
+        ∙ canon_cond (get_or (bools known.simd_le.result) l false) (lane_f64 known.dot3_nofma_f64x4-cz.result l) (lane_f64 known.args.v_min l)
+        ∙ grind_qf only (hm, hcz, hmin, canon_cond (le min_denom64 cz_s) cz_s min_denom64) in
+    let herr : clane_f64 known.div-err.result l ≡ rel_depth_err64 obs_s cz_s =
+        simd_div64_cc known.abs-diff.result known.select-denom.result known.div-err.result l known.div-err.ensures.value omega omega
+        ∙ ap (λ a. div binary64 a (clane_f64 known.select-denom.result l)) (grind only (habs, hdiff_raw, canon))
+        ∙ ap (div binary64 (with_sign false (sub binary64 obs_s cz_s))) hden_c
+        ∙ div-canon-r binary64 (with_sign false (sub binary64 obs_s cz_s)) (cond (le min_denom64 cz_s) cz_s min_denom64) in
+    (hcz, herr)
+
+pub free_depth_err_batch_opt-de_opt_main-preserved {𝓁} : needs.free_depth_err_batch_opt-de_opt_main-preserved-goal {𝓁}
+free_depth_err_batch_opt-de_opt_main-preserved known =
+    let i = known.de_opt_main.i in
+    let prev = known.de_opt_main.invariant in
+    (omega, omega, omega, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦
+              let p = prev.3 k lt_i in
+              (ap canonicalize (known.store_f64x4.ensures.before k lt_i) ∙ p.0,
+               ap canonicalize (known.store_f64x4-2.ensures.before k lt_i) ∙ p.1)
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 4 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hwx = known.load_f64x4.ensures.value l hl ∙ ap (lane_f64 known.args.wx.now) hk in
+              let hwy = known.load_f64x4-2.ensures.value l hl ∙ ap (lane_f64 known.args.wy.now) hk in
+              let hwz = known.load_f64x4-3.ensures.value l hl ∙ ap (lane_f64 known.args.wz.now) hk in
+              let hobs = known.load_f64x4-4.ensures.value l hl ∙ ap (lane_f64 known.args.obs_raw.now) hk in
+              let hstep = known.div64-step.ensures.value in
+              let hv = known.free_depth_err_f64x4-cz.ensures.value l hl in
+              (ap (λ idx. clane_f64 known.borrow-store_f64x4.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4.ensures.inside l hl) ∙ grind only (hv.0, hwx, hwy, hwz, hstep),
+               ap (λ idx. clane_f64 known.borrow-store_f64x4-2.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-2.ensures.inside l hl) ∙ grind only (hv.1, hwx, hwy, hwz, hobs, hstep))
+        ])
+
+-- ============================================================================
+-- 4. `back_proj_guard_f64x4` and `back_proj_guard_batch_opt`
+-- ============================================================================
+
+pub back_proj_guard_f64x4-returns {𝓁} : needs.back_proj_guard_f64x4-returns-goal {𝓁}
+back_proj_guard_f64x4-returns known l lt =
+    let hlo = known.requires.0 l lt in
+    let hhi = known.requires.1 l lt in
+    let hu0 = known.requires.2 l lt in
+    let hu1 = known.requires.3 l lt in
+    let hu2 = known.requires.4 l lt in
+    let hx2 = simd_mul64 known.args.vdx known.args.vdx known.mul.result l known.mul.ensures.value omega omega in
+    let hy2 = simd_mul64 known.args.vdy known.args.vdy known.mul-2.result l known.mul-2.ensures.value omega omega in
+    let hd2 = simd_add64_cc known.mul.result known.mul-2.result known.add-d2.result l known.add-d2.ensures.value omega omega
+        ∙ ap (λ x. add binary64 x (clane_f64 known.mul-2.result l)) hx2
+        ∙ ap (add binary64 (mul binary64 (lane_f64 known.args.vdx l) (lane_f64 known.args.vdx l))) hy2 in
+    let d2_s = add binary64 (mul binary64 (lane_f64 known.args.vdx l) (lane_f64 known.args.vdx l)) (mul binary64 (lane_f64 known.args.vdy l) (lane_f64 known.args.vdy l)) in
+    let hm_in = simd_lt64 known.add-d2.result known.args.v_lo known.simd_lt-m_in.result l known.simd_lt-m_in.ensures.value omega omega
+        ∙ sym (lt_canon_l (lane_f64 known.add-d2.result l) (lane_f64 known.args.v_lo l))
+        ∙ ap (λ x. flt x (lane_f64 known.args.v_lo l)) hd2
+        ∙ ap (flt d2_s) hlo in
+    let hm_out = simd_lt64 known.args.v_hi known.add-d2.result known.simd_lt-m_out.result l known.simd_lt-m_out.ensures.value omega omega
+        ∙ sym (lt_canon_r (lane_f64 known.args.v_hi l) (lane_f64 known.add-d2.result l))
+        ∙ ap (λ h. flt h (clane_f64 known.add-d2.result l)) hhi
+        ∙ ap (flt bp_hi64) hd2 in
+    let hl_in = ap length known.simd_lt-m_in.ensures.value ∙ length-zip_with flt known.add-d2.result known.args.v_lo in
+    let hl_out = ap length known.simd_lt-m_out.ensures.value ∙ length-zip_with flt known.args.v_hi known.add-d2.result in
+    let hmid : get_or known.select-mid.result l 0 ≡ cond (flt bp_hi64 d2_s) 0 2 =
+        u_select_lane known.simd_lt-m_out.result known.args.u_zero known.args.u_two known.select-mid.result l known.select-mid.ensures.value (omega hl_out) omega omega
+        ∙ grind_qf only (hm_out, hu0, hu2) in
+    let hres : get_or known.select-res.result l 0 ≡ back_proj_guard_spec (lane_f64 known.args.vdx l) (lane_f64 known.args.vdy l) =
+        u_select_lane known.simd_lt-m_in.result known.args.u_one known.select-mid.result known.select-res.result l known.select-res.ensures.value (omega hl_in) omega omega
+        ∙ grind_qf only (hm_in, hu1, hmid) in
+    let h = ap (λ xs. get_or xs l 0) known.to_array-arr.ensures.value ∙ hres in
+    let c01 : (l ≡ 0) ⊎ ((l ≡ 1) ⊎ ((l ≡ 2) ⊎ (l ≡ 3))) = omega in
+    elim c01 [
+      | inl e0 ↦
+          let he = get_elem_to_get_or known.to_array-arr.result 0 known.element-arr.value known.element-arr.is in
+          ap (λ idx. get_or (known.element-arr.value ∷ known.element-arr-2.value ∷ known.element-arr-3.value ∷ known.element-arr-4.value ∷ []) idx 0) e0
+          ∙ he ∙ ap (λ idx. get_or known.to_array-arr.result idx 0) (sym e0) ∙ h
+      | inr r1 ↦ elim r1 [
+          | inl e1 ↦
+              let he = get_elem_to_get_or known.to_array-arr.result 1 known.element-arr-2.value known.element-arr-2.is in
+              ap (λ idx. get_or (known.element-arr.value ∷ known.element-arr-2.value ∷ known.element-arr-3.value ∷ known.element-arr-4.value ∷ []) idx 0) e1
+              ∙ he ∙ ap (λ idx. get_or known.to_array-arr.result idx 0) (sym e1) ∙ h
+          | inr r2 ↦ elim r2 [
+              | inl e2 ↦
+                  let he = get_elem_to_get_or known.to_array-arr.result 2 known.element-arr-3.value known.element-arr-3.is in
+                  ap (λ idx. get_or (known.element-arr.value ∷ known.element-arr-2.value ∷ known.element-arr-3.value ∷ known.element-arr-4.value ∷ []) idx 0) e2
+                  ∙ he ∙ ap (λ idx. get_or known.to_array-arr.result idx 0) (sym e2) ∙ h
+              | inr e3 ↦
+                  let he = get_elem_to_get_or known.to_array-arr.result 3 known.element-arr-4.value known.element-arr-4.is in
+                  ap (λ idx. get_or (known.element-arr.value ∷ known.element-arr-2.value ∷ known.element-arr-3.value ∷ known.element-arr-4.value ∷ []) idx 0) e3
+                  ∙ he ∙ ap (λ idx. get_or known.to_array-arr.result idx 0) (sym e3) ∙ h
+          ]
+      ]
+    ]
+
+pub back_proj_guard_f64x4-cast-result {𝓁} : needs.back_proj_guard_f64x4-cast-result-goal {𝓁}
+back_proj_guard_f64x4-cast-result known =
+    let l : ℕ = 0 in
+    let lt : l < 4 = omega in
+    let hu0 = known.requires.2 l lt in let hu1 = known.requires.3 l lt in let hu2 = known.requires.4 l lt in
+    let hl_in = ap length known.simd_lt-m_in.ensures.value ∙ length-zip_with flt known.add-d2.result known.args.v_lo in
+    let hl_out = ap length known.simd_lt-m_out.ensures.value ∙ length-zip_with flt known.args.v_hi known.add-d2.result in
+    let hmid = u_select_lane known.simd_lt-m_out.result known.args.u_zero known.args.u_two known.select-mid.result l known.select-mid.ensures.value (omega hl_out) omega omega in
+    let hres = u_select_lane known.simd_lt-m_in.result known.args.u_one known.select-mid.result known.select-res.result l known.select-res.ensures.value (omega hl_in) omega omega in
+    let h = ap (λ xs. get_or xs l 0) known.to_array-arr.ensures.value ∙ hres in
+    let he = get_elem_to_get_or known.to_array-arr.result l known.element-arr.value known.element-arr.is in
+    grind only (he, h, hmid, hu0, hu1, hu2)
+
+pub back_proj_guard_f64x4-cast-result-2 {𝓁} : needs.back_proj_guard_f64x4-cast-result-2-goal {𝓁}
+back_proj_guard_f64x4-cast-result-2 known =
+    let l : ℕ = 1 in
+    let lt : l < 4 = omega in
+    let hu0 = known.requires.2 l lt in let hu1 = known.requires.3 l lt in let hu2 = known.requires.4 l lt in
+    let hl_in = ap length known.simd_lt-m_in.ensures.value ∙ length-zip_with flt known.add-d2.result known.args.v_lo in
+    let hl_out = ap length known.simd_lt-m_out.ensures.value ∙ length-zip_with flt known.args.v_hi known.add-d2.result in
+    let hmid = u_select_lane known.simd_lt-m_out.result known.args.u_zero known.args.u_two known.select-mid.result l known.select-mid.ensures.value (omega hl_out) omega omega in
+    let hres = u_select_lane known.simd_lt-m_in.result known.args.u_one known.select-mid.result known.select-res.result l known.select-res.ensures.value (omega hl_in) omega omega in
+    let h = ap (λ xs. get_or xs l 0) known.to_array-arr.ensures.value ∙ hres in
+    let he = get_elem_to_get_or known.to_array-arr.result l known.element-arr-2.value known.element-arr-2.is in
+    grind only (he, h, hmid, hu0, hu1, hu2)
+
+pub back_proj_guard_f64x4-cast-result-3 {𝓁} : needs.back_proj_guard_f64x4-cast-result-3-goal {𝓁}
+back_proj_guard_f64x4-cast-result-3 known =
+    let l : ℕ = 2 in
+    let lt : l < 4 = omega in
+    let hu0 = known.requires.2 l lt in let hu1 = known.requires.3 l lt in let hu2 = known.requires.4 l lt in
+    let hl_in = ap length known.simd_lt-m_in.ensures.value ∙ length-zip_with flt known.add-d2.result known.args.v_lo in
+    let hl_out = ap length known.simd_lt-m_out.ensures.value ∙ length-zip_with flt known.args.v_hi known.add-d2.result in
+    let hmid = u_select_lane known.simd_lt-m_out.result known.args.u_zero known.args.u_two known.select-mid.result l known.select-mid.ensures.value (omega hl_out) omega omega in
+    let hres = u_select_lane known.simd_lt-m_in.result known.args.u_one known.select-mid.result known.select-res.result l known.select-res.ensures.value (omega hl_in) omega omega in
+    let h = ap (λ xs. get_or xs l 0) known.to_array-arr.ensures.value ∙ hres in
+    let he = get_elem_to_get_or known.to_array-arr.result l known.element-arr-3.value known.element-arr-3.is in
+    grind only (he, h, hmid, hu0, hu1, hu2)
+
+pub back_proj_guard_f64x4-cast-result-4 {𝓁} : needs.back_proj_guard_f64x4-cast-result-4-goal {𝓁}
+back_proj_guard_f64x4-cast-result-4 known =
+    let l : ℕ = 3 in
+    let lt : l < 4 = omega in
+    let hu0 = known.requires.2 l lt in let hu1 = known.requires.3 l lt in let hu2 = known.requires.4 l lt in
+    let hl_in = ap length known.simd_lt-m_in.ensures.value ∙ length-zip_with flt known.add-d2.result known.args.v_lo in
+    let hl_out = ap length known.simd_lt-m_out.ensures.value ∙ length-zip_with flt known.args.v_hi known.add-d2.result in
+    let hmid = u_select_lane known.simd_lt-m_out.result known.args.u_zero known.args.u_two known.select-mid.result l known.select-mid.ensures.value (omega hl_out) omega omega in
+    let hres = u_select_lane known.simd_lt-m_in.result known.args.u_one known.select-mid.result known.select-res.result l known.select-res.ensures.value (omega hl_in) omega omega in
+    let h = ap (λ xs. get_or xs l 0) known.to_array-arr.ensures.value ∙ hres in
+    let he = get_elem_to_get_or known.to_array-arr.result l known.element-arr-4.value known.element-arr-4.is in
+    grind only (he, h, hmid, hu0, hu1, hu2)
+
+pub back_proj_guard_batch_opt-bp_opt_main-preserved {𝓁} : needs.back_proj_guard_batch_opt-bp_opt_main-preserved-goal {𝓁}
+back_proj_guard_batch_opt-bp_opt_main-preserved known =
+    let i = known.bp_opt_main.i in
+    let prev = known.bp_opt_main.invariant.2 in
+    let ea0 = get_elem_to_get_or known.back_proj_guard_f64x4-a.result 0 known.element-a.value known.element-a.is in
+    let ea1 = get_elem_to_get_or known.back_proj_guard_f64x4-a.result 1 known.element-a-2.value known.element-a-2.is in
+    let ea2 = get_elem_to_get_or known.back_proj_guard_f64x4-a.result 2 known.element-a-3.value known.element-a-3.is in
+    let ea3 = get_elem_to_get_or known.back_proj_guard_f64x4-a.result 3 known.element-a-4.value known.element-a-4.is in
+    let eb0 = get_elem_to_get_or known.back_proj_guard_f64x4-b.result 0 known.element-b.value known.element-b.is in
+    let eb1 = get_elem_to_get_or known.back_proj_guard_f64x4-b.result 1 known.element-b-2.value known.element-b-2.is in
+    let eb2 = get_elem_to_get_or known.back_proj_guard_f64x4-b.result 2 known.element-b-3.value known.element-b-3.is in
+    let eb3 = get_elem_to_get_or known.back_proj_guard_f64x4-b.result 3 known.element-b-4.value known.element-b-4.is in
+    (omega, known.store_u32x8.ensures.len ∙ known.bp_opt_main.invariant.1, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦ known.store_u32x8.ensures.before k lt_i ∙ prev k lt_i
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 8 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hst = ap (λ idx. get_or known.borrow-store_u32x8.new idx 0) (sym hk)
+                  ∙ known.store_u32x8.ensures.inside l hl in
+              let hv8 = ap (λ xs. get_or xs l 0) known.from_array-v8.ensures.value in
+              let h0 = known.load_f64x4.ensures.value in
+              let h1 = known.load_f64x4-2.ensures.value in
+              let h2 = known.load_f64x4-3.ensures.value in
+              let h3 = known.load_f64x4-4.ensures.value in
+              let ha = known.back_proj_guard_f64x4-a.ensures.value in
+              let hb = known.back_proj_guard_f64x4-b.ensures.value in
+              let c4 : (l < 4) ⊎ (4 ≤ l) = omega in
+              elim c4 [
+                | inl lo ↦
+                    let hspec : get_or known.back_proj_guard_f64x4-a.result l 0 ≡ back_proj_guard_spec (lane_f64 known.args.dx.now k) (lane_f64 known.args.dy.now k) =
+                        grind_qf only (ha l lo, h0 l lo, h1 l lo, hk) in
+                    let c01 : (l ≡ 0) ⊎ ((l ≡ 1) ⊎ ((l ≡ 2) ⊎ (l ≡ 3))) = omega in
+                    elim c01 [
+                      | inl e0 ↦ hst ∙ hv8 ∙ grind only (e0, ea0) ∙ ap (λ idx. get_or known.back_proj_guard_f64x4-a.result idx 0) (sym e0) ∙ hspec
+                      | inr r1 ↦ elim r1 [
+                          | inl e1 ↦ hst ∙ hv8 ∙ grind only (e1, ea1) ∙ ap (λ idx. get_or known.back_proj_guard_f64x4-a.result idx 0) (sym e1) ∙ hspec
+                          | inr r2 ↦ elim r2 [
+                              | inl e2 ↦ hst ∙ hv8 ∙ grind only (e2, ea2) ∙ ap (λ idx. get_or known.back_proj_guard_f64x4-a.result idx 0) (sym e2) ∙ hspec
+                              | inr e3 ↦ hst ∙ hv8 ∙ grind only (e3, ea3) ∙ ap (λ idx. get_or known.back_proj_guard_f64x4-a.result idx 0) (sym e3) ∙ hspec
+                          ]
+                      ]
+                    ]
+                | inr hi ↦
+                    let l2 = l - 4 in
+                    let hlo2 : l2 < 4 = omega in
+                    let hk2 : i + 4 + l2 ≡ k = omega only (ge_i, hi) in
+                    let hspec : get_or known.back_proj_guard_f64x4-b.result l2 0 ≡ back_proj_guard_spec (lane_f64 known.args.dx.now k) (lane_f64 known.args.dy.now k) =
+                        grind_qf only (hb l2 hlo2, h2 l2 hlo2, h3 l2 hlo2, hk2) in
+                    let c47 : (l ≡ 4) ⊎ ((l ≡ 5) ⊎ ((l ≡ 6) ⊎ (l ≡ 7))) = omega in
+                    elim c47 [
+                      | inl e4 ↦
+                          let eq : 0 ≡ l2 = omega only e4 in
+                          hst ∙ hv8 ∙ grind only (e4, eb0) ∙ ap (λ idx. get_or known.back_proj_guard_f64x4-b.result idx 0) eq ∙ hspec
+                      | inr r5 ↦ elim r5 [
+                          | inl e5 ↦
+                              let eq : 1 ≡ l2 = omega only e5 in
+                              hst ∙ hv8 ∙ grind only (e5, eb1) ∙ ap (λ idx. get_or known.back_proj_guard_f64x4-b.result idx 0) eq ∙ hspec
+                          | inr r6 ↦ elim r6 [
+                              | inl e6 ↦
+                                  let eq : 2 ≡ l2 = omega only e6 in
+                                  hst ∙ hv8 ∙ grind only (e6, eb2) ∙ ap (λ idx. get_or known.back_proj_guard_f64x4-b.result idx 0) eq ∙ hspec
+                              | inr e7 ↦
+                                  let eq : 3 ≡ l2 = omega only e7 in
+                                  hst ∙ hv8 ∙ grind only (e7, eb3) ∙ ap (λ idx. get_or known.back_proj_guard_f64x4-b.result idx 0) eq ∙ hspec
+                          ]
+                      ]
+                    ]
+              ]
+        ])

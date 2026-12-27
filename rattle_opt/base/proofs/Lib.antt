@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Lanes use clane_f64
+from Rattle.dsp_core.specs.Lemmas.Canon use canon, canon_cond
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use elem_lane_f64
+use Rattle.ooosplat_base.crate.needs
+from RattleIeee.Float use Float, canonical_nan, canonicalize
+from native.List use elements, length, length-set, set
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, auto, canon, elements, canon_cond)
+
+set_clane_old : (xs : List Float) (i k : ℕ) (v : Float) (rhs : Float) → k < i → i < length xs → clane_f64 xs k ≡ rhs → clane_f64 (set xs i v) k ≡ rhs
+set_clane_old xs i k v rhs hk hi prev =
+    let hne : k ≢ i = omega in
+    ap canonicalize (grind only (elements, hne, hi)) ∙ prev
+
+set_clane_new : (xs : List Float) (i k : ℕ) (v : Float) (rhs : Float) → k ≡ i → i < length xs → canonicalize v ≡ rhs → clane_f64 (set xs i v) k ≡ rhs
+set_clane_new xs i k v rhs eq hi hv =
+    ap (λ idx. clane_f64 (set xs i v) idx) eq
+    ∙ ap canonicalize (grind only (elements, hi))
+    ∙ hv
+
+pub free_source_world_batch_base-sw_base-preserved {𝓁} : needs.free_source_world_batch_base-sw_base-preserved-goal {𝓁}
+free_source_world_batch_base-sw_base-preserved known =
+    let i = known.sw_base.i in
+    let hinv = known.sw_base.invariant in
+    let hlt : i < known.len-n.result = grind in
+    let hraw = elem_lane_f64 known.args.raw_z.now i i known.element-raw_z.value refl known.element-raw_z.is in
+    let hrx = elem_lane_f64 known.args.rx.now i i known.element-rx.value refl known.element-rx.is in
+    let hry = elem_lane_f64 known.args.ry.now i i known.element-ry.value refl known.element-ry.is in
+    let hl0 : i < length known.sw_base.out_wx = omega (hinv.1, hlt) in
+    let hl1 : i < length known.sw_base.out_wy = omega (hinv.2, hlt) in
+    let hl2 : i < length known.sw_base.out_wz = omega (hinv.3, hlt) in
+    let hl3 : i < length known.sw_base.out_rwx = omega (hinv.4, hlt) in
+    let hl4 : i < length known.sw_base.out_rwy = omega (hinv.5, hlt) in
+    let hl5 : i < length known.sw_base.out_rwz = omega (hinv.6, hlt) in
+    let hl6 : i < length known.sw_base.out_rn = omega (hinv.7, hlt) in
+    let hr = known.free_source_world_scalar_base-wx.ensures in
+    let hwx = hr.wx in
+    let hwy = hr.wy in
+    let hwz = hr.wz in
+    let hrwx = hr.rwx in
+    let hrwy = hr.rwy in
+    let hrwz = hr.rwz in
+    let hrn = hr.rn in
+    (omega,
+     length-set _ _ _ ∙ hinv.1,
+     length-set _ _ _ ∙ hinv.2,
+     length-set _ _ _ ∙ hinv.3,
+     length-set _ _ _ ∙ hinv.4,
+     length-set _ _ _ ∙ hinv.5,
+     length-set _ _ _ ∙ hinv.6,
+     length-set _ _ _ ∙ hinv.7,
+     λ k hk.
+       let cases : (k < i) ⊎ (k ≡ i) = omega in
+       elim cases [
+         | inl lt ↦
+             let prev = hinv.8 k lt in
+             (set_clane_old _ i k _ _ lt hl0 prev.0,
+              set_clane_old _ i k _ _ lt hl1 prev.1,
+              set_clane_old _ i k _ _ lt hl2 prev.2,
+              set_clane_old _ i k _ _ lt hl3 prev.3,
+              set_clane_old _ i k _ _ lt hl4 prev.4,
+              set_clane_old _ i k _ _ lt hl5 prev.5,
+              set_clane_old _ i k _ _ lt hl6 prev.6)
+         | inr eq ↦
+             let hrawk = elem_lane_f64 known.args.raw_z.now i k known.element-raw_z.value eq known.element-raw_z.is in
+             let hrxk = elem_lane_f64 known.args.rx.now i k known.element-rx.value eq known.element-rx.is in
+             let hryk = elem_lane_f64 known.args.ry.now i k known.element-ry.value eq known.element-ry.is in
+             (set_clane_new _ i k _ _ eq hl0 (rw (← hrawk, ← hrxk, ← hryk) hwx),
+              set_clane_new _ i k _ _ eq hl1 (rw (← hrawk, ← hrxk, ← hryk) hwy),
+              set_clane_new _ i k _ _ eq hl2 (rw (← hrawk, ← hrxk, ← hryk) hwz),
+              set_clane_new _ i k _ _ eq hl3 (rw (← hrxk, ← hryk) hrwx),
+              set_clane_new _ i k _ _ eq hl4 (rw (← hrxk, ← hryk) hrwy),
+              set_clane_new _ i k _ _ eq hl5 (rw (← hrxk, ← hryk) hrwz),
+              set_clane_new _ i k _ _ eq hl6 (rw (← hrxk, ← hryk) hrn))
+       ])

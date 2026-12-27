@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Exact IEEE-754 binary64 specs for ooosplat free_pair geometry kernels (Regime B, 0 ULP).
+-- Reuses Rattle.dsp_core.specs.Lanes with zero duplicates.
+
+from Prim.Native.Nat use ℕ
+pub from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, zero64
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, canonicalize, with_sign
+from std.Bool use cond, false
+
+-- Exact IEEE-754 binary64 constants matching geometry_core.rs:
+--   1.0     = 0x3ff0_0000_0000_0000
+--   65535.0 = 0x40ef_ffe0_0000_0000
+--   1e-9    = 0x3e11_2e0b_e826_d695
+--   6.24    = 0x4018_f5c2_8f5c_28f6 = 4618711633846085878
+--   6.26    = 0x4019_0a3d_70a3_d70a = 4618734151844222730
+abbrev pub one64 : Float
+one64 = of_bits binary64 4607182418800017408
+
+abbrev pub inv_scale_denom64 : Float
+inv_scale_denom64 = of_bits binary64 4679239875398991872
+
+abbrev pub min_denom64 : Float
+min_denom64 = of_bits binary64 4472406533629990549
+
+abbrev pub bp_lo64 : Float
+bp_lo64 = of_bits binary64 4618711633846085878
+
+abbrev pub bp_hi64 : Float
+bp_hi64 = of_bits binary64 4618734151844222730
+
+-- Non-FMA left-associated 3D dot product matching geometry_core.rs::dot:
+--   (a0 * b0 + a1 * b1) + a2 * b2
+abbrev pub dot3_nofma64_spec : Float → Float → Float → Float → Float → Float → Float
+dot3_nofma64_spec a0 a1 a2 b0 b1 b2 =
+    add binary64 (add binary64 (mul binary64 a0 b0) (mul binary64 a1 b1)) (mul binary64 a2 b2)
+
+abbrev pub norm3_nofma64_spec : Float → Float → Float → Float
+norm3_nofma64_spec a0 a1 a2 =
+    sqrt binary64 (dot3_nofma64_spec a0 a1 a2 a0 a1 a2)
+
+-- Source ray world direction component (single row of transpose(R) dotted with ray)
+abbrev pub ray_world_comp64 : Float → Float → Float → Float → Float → Float → Float
+ray_world_comp64 r0 r1 r2 rx ry rz =
+    dot3_nofma64_spec r0 r1 r2 rx ry rz
+
+-- World point component: center + ray_world * z
+abbrev pub world_comp64 : Float → Float → Float → Float
+world_comp64 c rw z =
+    add binary64 c (mul binary64 rw z)
+
+-- Depth scaling: raw_z * src_scale / 65535.0 (left-to-right per geometry_core.rs:337)
+abbrev pub src_depth64 : Float → Float → Float
+src_depth64 raw_z src_scale =
+    div binary64 (mul binary64 raw_z src_scale) inv_scale_denom64
+
+-- Neighbor observed depth: obs_raw * (other_scale / 65535.0) (per geometry_core.rs:363)
+abbrev pub obs_depth64 : Float → Float → Float
+obs_depth64 obs_raw other_scale_step =
+    mul binary64 obs_raw other_scale_step
+
+-- Relative depth error: |observed - cam_z| / (if 1e-9 <= cam_z { cam_z } else { 1e-9 })
+abbrev pub rel_depth_err64 : Float → Float → Float
+rel_depth_err64 observed cam_z =
+    div binary64
+        (with_sign false (sub binary64 observed cam_z))
+        (cond (le min_denom64 cam_z) cam_z min_denom64)
+
+-- Sound fast-path guard around dx.hypot(dy) <= 2.5 (FREE_BACK_PROJECTION = 2.5):
+--   1 = guaranteed <= 2.5 (d2 < 6.24)
+--   0 = guaranteed >  2.5 (d2 > 6.26)
+--   2 = delegate to libm hypot(dx, dy) <= 2.5 (band [6.24, 6.26] or NaN)
+abbrev pub back_proj_guard_spec : Float → Float → ℕ
+back_proj_guard_spec dx dy =
+    let d2 = add binary64 (mul binary64 dx dx) (mul binary64 dy dy) in
+    cond (lt d2 bp_lo64) 1 (cond (lt bp_hi64 d2) 0 2)
