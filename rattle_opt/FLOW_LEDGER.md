@@ -38,8 +38,21 @@
   - `back_proj_guard_batch_opt`: 391 lines, 177 `%ymm`, 188 `%xmm`, **0 `ud2`**.
 - **C ABI parity harness (`rattle_opt/harness/test_rattle_ffi.c`):** `cc -O3 -std=c11 -fno-fast-math -ffp-contract=off -Wall -Wextra` -> **PASS** (0 ULP across sizes `0,1,3,4,5,7,8,9,17,257`, `NaN`/`Inf`/`-0.0`, boundary `2.4979..2.5021`, `1e-300`, `1e200`, and length-mismatch `-1` return).
 
-## Native Backport & Verification
-_Pending implementation & verification._
+## Native Backport & Verification (`perf/hoist-free-pair-invariants` @ `9a47b59`)
+- **Files modified:**
+  - `src-tauri/inference-worker/src/geometry_core.rs`: added `within_back_projection`, `FreeSource`, `FreeNeighbor`, `eval_free_pair`, updated `free_pair` (public signature unchanged) and `free_space_maps`, added 2 unit tests.
+  - `src-tauri/inference-worker/src/geometry_schedule.rs`: updated `Cpu::free` to hoist `transpose(view.rotation)`, `FreeNeighbor` entries, and per-pixel `FreeSource` (with `(px, py)` counters replacing `% w` / `/ w`).
+- **Tests:** `cargo test --manifest-path src-tauri/Cargo.toml -j3 -p ooo-splat-inference --features geometry-core --lib` -> **17 passed, 0 failed**.
+- **Clippy:** `cargo clippy --manifest-path src-tauri/Cargo.toml -j3 -p ooo-splat-inference --features geometry-core --all-targets -- -D warnings` -> **0 warnings** (excluding pre-existing workspace manifest `redundant_homepage`).
+- **Rustfmt:** `rustfmt --check src-tauri/inference-worker/src/geometry_core.rs src-tauri/inference-worker/src/geometry_schedule.rs` -> **PASSED**.
+- **Native planted-bug checks:**
+  1. `d2 < 6.24` -> `d2 < 6.26`: **CAUGHT** by `within_back_projection_matches_hypot_including_boundaries_and_specials` at `(2.5000000000000004, 0)`.
+  2. Removed `other_cal.confidence < RELIABLE_CONFIDENCE` in `FreeNeighbor::new`: **CAUGHT** by `hoisted_free_pair_matches_reference_across_outcomes_and_guards` at `idx=1`.
+  3. Disabled `erp_parent` equality check in `FreeNeighbor::new`: **CAUGHT** by `hoisted_free_pair_matches_reference_across_outcomes_and_guards` at `idx=1`.
+- **Final Pinned CPU-0 Interleaved Benchmark** (`rustc 1.100.0`, default release `opt-level = 3`, `taskset -c 0`, 30 rounds after 5 warmup, real `upstream/main` vs patched `Cpu::free` in same binary, 32 views × 640×480 -> 160×120 grid = 19,200 cells):
+  - `plane` (19,200 support): `50.212 ms` -> `24.540 ms` (**2.046x**), identical output bytes.
+  - `mixed` (14,152 support, 5,048 conflict): `52.170 ms` -> `20.671 ms` (**2.524x**), identical output bytes.
+  - `occluded` (2,153 support, 6,131 conflict, 10,916 unknown): `6.554 ms` -> `3.360 ms` (**1.950x**), identical output bytes.
 
 ## Cleanroom `dsp_core` Proof Candidates (MIT-compatible, Apache-2.0 source)
 - `dot3_nofma64` / `dot3_nofma_f64x4`: non-FMA left-associated 3D binary64 dot product (`(ax*bx + ay*by) + az*bz`), complementary to `dsp_core::dot3_fma64` / `dot3_fma_f64x4`.
