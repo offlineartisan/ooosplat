@@ -3,7 +3,7 @@
 ## Environment & Baseline
 - **Repo:** `ooolabdev/ooosplat` (Apache-2.0), base branch `main`
 - **Host:** AMD Ryzen 9 7900X3D, x86-64 Linux, Rust `1.100.0` (Cargo default release `opt-level = 3`)
-- **Rattle toolchain:** `/home/offlineartisan/rattle/rattle/build/rattle`, disk cache `~/.cache/rattle-bazel-disk-cache`
+- **Rattle toolchain:** `$RATTLE_DSP/rattle/build/rattle`, disk cache `~/.cache/rattle-bazel-disk-cache`
 - **Baseline test suite:**
   - `cargo test --manifest-path src-tauri/Cargo.toml -j3 -p ooo-splat-inference --features geometry-core --lib`
   - **15 passed, 0 failed** in 1.05s (includes `geometry_schedule::tests::small_and_legacy_jobs_are_bit_identical_to_exhaustive_reference`).

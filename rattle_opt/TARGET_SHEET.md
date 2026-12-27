@@ -1,7 +1,7 @@
 # Target Sheet — `ooolabdev/ooosplat`
 
 ## Integration & Policy Rules
-- **Upstream repository:** `https://github.com/ooolabdev/ooosplat` (local checkout: `/home/offlineartisan/code/rattle-scratchpad/ooosplat`)
+- **Upstream repository:** `https://github.com/ooolabdev/ooosplat` (local checkout: `<repo>`)
 - **PR base branch:** `main`
 - **Root license:** `Apache-2.0` (`LICENSE`, `NOTICE`)
 - **Target file licenses:** `Apache-2.0` (`src-tauri/Cargo.toml`, `src-tauri/inference-worker/Cargo.toml`)
